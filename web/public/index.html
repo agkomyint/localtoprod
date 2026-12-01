@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Local to Prod</title>
+  <meta name="referrer" content="no-referrer" />
+  <link rel="stylesheet" href="/vendor/xterm.css" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">⌁ localtoprod</div>
+    <div id="host" class="host"></div>
+    <div class="status"><span id="dot" class="dot"></span><span id="statusText">not paired</span></div>
+    <a class="ghost btnlink" href="/download/localtoprod-windows-x64.exe" download title="Download the agent">Download agent</a>
+    <button id="unpair" class="ghost" hidden>Unpair</button>
+  </header>
+
+  <section id="pair" class="pair" hidden>
+    <h1>Control your computer from any browser</h1>
+    <ol class="steps">
+      <li>
+        <strong>Download the agent</strong> and double-click it on the computer you want to control. A small window opens.
+        <div class="dl">
+          <a class="btn" href="/download/localtoprod-windows-x64.exe" download>Download for Windows (x64) · 10.5 MB</a>
+          <span class="muted">macOS / Linux: build from source with <code>cargo build --release</code></span>
+        </div>
+        <details class="sum"><summary>Verify the download (SHA-256)</summary>
+          <code class="hash">5fe6346794fbdf79aac41ef76f484d20d54ece41864680a7af1e9d8ae6d92cfe</code>
+          <p class="muted">PowerShell: <code>Get-FileHash .\localtoprod-windows-x64.exe</code></p>
+          <p class="muted">The binary isn't code-signed yet, so Windows SmartScreen may warn. Choose <em>More info → Run anyway</em> only if the hash matches.</p>
+        </details>
+      </li>
+      <li><strong>Click “Open in browser”</strong> in that window, or scan its QR code with your phone. You can also paste the link here:</li>
+    </ol>
+    <form id="pairForm">
+      <input id="pairInput" placeholder="https://…/#k=…" autocomplete="off" spellcheck="false" />
+      <button type="submit">Pair</button>
+    </form>
+    <p class="muted">The secret after <code>#</code> never leaves this browser. The relay only sees encrypted bytes.</p>
+  </section>
+
+  <main id="app" hidden>
+    <nav class="tabs">
+      <button data-tab="term" class="active">Terminal</button>
+      <button data-tab="files">Files</button>
+      <button data-tab="screen">Screen</button>
+    </nav>
+
+    <section id="term" class="panel">
+      <div id="termHost" class="termhost"></div>
+      <div class="keybar" id="keybar">
+        <button data-key="esc">Esc</button>
+        <button data-key="tab">Tab</button>
+        <button data-key="ctrl-c">^C</button>
+        <button data-key="ctrl-d">^D</button>
+        <button data-key="up">↑</button>
+        <button data-key="down">↓</button>
+        <button data-key="left">←</button>
+        <button data-key="right">→</button>
+      </div>
+    </section>
+
+    <section id="files" class="panel" hidden>
+      <div class="filebar">
+        <button id="up" class="ghost" title="Parent folder">↑</button>
+        <input id="path" spellcheck="false" />
+        <button id="refresh" class="ghost">Refresh</button>
+        <label class="btn">Upload<input id="upload" type="file" multiple hidden /></label>
+      </div>
+      <div id="transfer" class="transfer" hidden></div>
+      <table class="list">
+        <thead><tr><th>Name</th><th class="r">Size</th><th class="r">Modified</th></tr></thead>
+        <tbody id="entries"></tbody>
+      </table>
+    </section>
+    <section id="screen" class="panel" hidden>
+      <div class="screenbar">
+        <span id="screenInfo" class="muted">Screen</span>
+        <label class="chk"><input type="checkbox" id="viewOnly" /> View only</label>
+        <select id="screenQuality" title="Picture quality">
+          <option value="40">Fast</option>
+          <option value="70" selected>Balanced</option>
+          <option value="90">Sharp</option>
+        </select>
+        <button id="screenFull" class="ghost" title="Full screen also captures shortcuts like Alt+Tab">Full screen</button>
+      </div>
+      <div id="screenHost" class="screenhost">
+        <canvas id="screenCanvas" tabindex="0"></canvas>
+        <div id="screenCursor" class="screencursor" hidden></div>
+        <div id="screenMsg" class="screenmsg"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# Build output and local tooling
+agent/target/
+web/node_modules/
+
+# Secrets and per-deployment config: never commit
+.env*
+web/.vercel/
+
+# Prebuilt binaries are attached to GitHub Releases instead
+web/public/download/*.exe
