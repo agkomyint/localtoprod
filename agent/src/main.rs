@@ -32,6 +32,7 @@ mod p2p;
 mod pty;
 mod screen;
 mod ui;
+mod update;
 
 const DEFAULT_URL: &str = "https://localtoprod.vercel.app";
 const MAX_CHUNK: usize = 1024 * 1024;
@@ -67,7 +68,7 @@ fn new_secret() -> String {
 fn load_config() -> Result<Config> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("usage: localtoprod [--url https://your-app.vercel.app] [--new-secret] [--headless]");
+        println!("usage: localtoprod [--url https://your-app.vercel.app] [--new-secret] [--headless] [--update]");
         std::process::exit(0);
     }
     let url_arg = args.iter().position(|a| a == "--url").and_then(|i| args.get(i + 1)).cloned();
@@ -521,6 +522,13 @@ struct Control {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 static CONTROL: std::sync::OnceLock<Control> = std::sync::OnceLock::new();
+
+/// Run a future on the agent's runtime (for UI buttons).
+pub fn spawn_bg<F: std::future::Future<Output = ()> + Send + 'static>(f: F) {
+    if let Some(c) = CONTROL.get() {
+        c.rt.spawn(f);
+    }
+}
 /// The running agent's state, so Stop can end its sessions.
 static CURRENT: Mutex<Option<State>> = Mutex::new(None);
 
@@ -604,7 +612,8 @@ fn main() -> Result<()> {
         }
         unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
     }
-    let headless = std::env::args().any(|a| a == "--headless")
+    let wants_update = std::env::args().any(|a| a == "--update");
+    let headless = wants_update || std::env::args().any(|a| a == "--headless")
         || (cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none());
     #[cfg(windows)]
     if headless || std::env::args().any(|a| a == "-h" || a == "--help") {
@@ -614,8 +623,12 @@ fn main() -> Result<()> {
         }
         unsafe { AttachConsole(u32::MAX) }; // ATTACH_PARENT_PROCESS
     }
+    if wants_update {
+        return tokio::runtime::Runtime::new()?.block_on(update::cli());
+    }
     let cfg = load_config()?;
     let rt = tokio::runtime::Runtime::new()?;
+    rt.spawn(update::background());
     if headless {
         return rt.block_on(run_agent(cfg));
     }

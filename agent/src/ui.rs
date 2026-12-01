@@ -167,6 +167,7 @@ impl App {
                     });
                 });
                 ui.add_space(10.0);
+                self.update_card(ui);
 
                 // ---- status ----
                 let (color, title, sub) = match relay {
@@ -292,6 +293,75 @@ impl App {
                         .color(MUTED)
                         .size(11.5),
                 );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("v{}", crate::update::CURRENT)).color(MUTED).size(11.5));
+                    use crate::update::State;
+                    match crate::update::state() {
+                        State::Checking => {
+                            ui.label(RichText::new("checking for updates…").color(MUTED).size(11.5));
+                        }
+                        State::UpToDate => {
+                            ui.label(RichText::new("· up to date").color(MUTED).size(11.5));
+                        }
+                        State::Idle | State::Failed(_) => {
+                            if ui.small_button("Check for updates").clicked() {
+                                crate::spawn_bg(crate::update::check(false));
+                            }
+                        }
+                        _ => {}
+                    }
+                });
+    }
+
+    /// Banner shown when an update is available, downloading, or failed.
+    fn update_card(&mut self, ui: &mut egui::Ui) {
+        use crate::update::State;
+        let st = crate::update::state();
+        if !matches!(st, State::Available(_) | State::Downloading { .. } | State::Failed(_)) {
+            return;
+        }
+        card(ui, |ui| match st {
+            State::Available(m) => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Update available: v{}", m.version)).size(15.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = egui::Button::new(RichText::new("Update now").size(14.0).strong().color(Color32::WHITE))
+                            .fill(Color32::from_rgb(45, 110, 220))
+                            .min_size(Vec2::new(110.0, 30.0));
+                        if ui.add(b).on_hover_text("Download, verify and restart. Open sessions reconnect afterwards.").clicked() {
+                            crate::spawn_bg(crate::update::install(m.clone()));
+                        }
+                    });
+                });
+                if !m.notes.is_empty() {
+                    ui.label(RichText::new(&m.notes).color(MUTED));
+                }
+                ui.label(
+                    RichText::new(format!("You have v{}. The app restarts and browsers reconnect by themselves.", crate::update::CURRENT))
+                        .color(MUTED)
+                        .size(12.0),
+                );
+            }
+            State::Downloading { version, done, total } => {
+                ui.label(RichText::new(format!("Updating to v{version}…")).size(15.0).strong());
+                ui.add_space(4.0);
+                let f = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(f.min(1.0)).text(format!("{:.1} / {:.1} MB", done as f64 / 1048576.0, total as f64 / 1048576.0)));
+            }
+            State::Failed(e) => {
+                ui.label(RichText::new(e).color(RED));
+                ui.horizontal(|ui| {
+                    if ui.button("Try again").clicked() {
+                        crate::spawn_bg(crate::update::check(false));
+                    }
+                    if ui.button("Download manually").clicked() {
+                        let _ = open::that("https://github.com/agkomyint/localtoprod/releases/latest");
+                    }
+                });
+            }
+            _ => {}
+        });
+        ui.add_space(10.0);
     }
 }
 

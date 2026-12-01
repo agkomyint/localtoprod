@@ -1,6 +1,6 @@
 [package]
 name = "localtoprod-agent"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license-file = "../LICENSE"
 repository = "https://github.com/agkomyint/localtoprod"
@@ -33,6 +33,7 @@ qrcode = { version = "0.14", default-features = false }
 open = "5"
 jpeg-encoder = "0.6"
 openh264 = "0.9.10"
+ring = "0.17"
 
 [profile.release]
 opt-level = "z"

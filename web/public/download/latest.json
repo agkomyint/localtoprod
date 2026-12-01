@@ -1,0 +1,9 @@
+{
+  "version": "0.3.0",
+  "platform": "windows-x64",
+  "url": "https://github.com/agkomyint/localtoprod/releases/download/v0.3.0/localtoprod-windows-x64.exe",
+  "sha256": "43b29a449e25fefa49a564bb7c1ec69b64534d211cd810ab7e5b6f4f393aa283",
+  "size": 11582976,
+  "notes": "Built-in updater: future versions install with one click.",
+  "sig": "oo6GfSCGeaXNhr7bB79cQk8u+CzJzNcjg21w4VGeZYEwcJvjSloLOt7oX0V2uYfm7PZ7K3sxorjqbvsPSzIlDQ=="
+}

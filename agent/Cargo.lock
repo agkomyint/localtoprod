@@ -1937,7 +1937,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "localtoprod-agent"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1956,6 +1956,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "rtc",
  "serde",
  "serde_json",

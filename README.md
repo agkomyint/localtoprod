@@ -21,6 +21,9 @@ bytes it can't read.
 - **End-to-end encrypted**: AES-256-GCM with keys derived from a pairing secret
   that never leaves your devices.
 - **Desktop app**: a small window with Start/Stop, a QR code, and an activity log.
+- **One-click updates**: the app checks GitHub for new versions and installs them
+  with **Update now** (or `localtoprod --update` on a server). Updates are signed
+  with an Ed25519 key and the agent refuses anything that doesn't verify.
 
 ## How it works
 
@@ -49,6 +52,7 @@ disconnect everyone.
 | `web/src/index.ts` | Relay: `/api/send`, `/api/recv` (long-poll), `/api/status` |
 | `web/public/` | Browser app (vanilla JS + xterm.js), no build step |
 | `SELF_HOSTING.md` | Run the relay on your own server instead of Vercel |
+| `scripts/sign_release.py` | Signs releases for the built-in updater (key stays offline) |
 | `SCALING.md` | Notes on scaling, multi-computer control, file transfer and streaming |
 
 ## Quick start
@@ -67,6 +71,14 @@ cargo build --release      # target/release/localtoprod(.exe)
 ```
 Requires a recent stable Rust (`rustup update`). Screen sharing is Windows-only for now. The terminal and
 files work on Windows, macOS and Linux.
+
+### Publish a release (maintainers)
+```bash
+python scripts/sign_release.py sign agent/target/release/localtoprod.exe 0.3.0 "notes"
+gh release create v0.3.0 localtoprod-windows-x64.exe latest.json   # agent reads releases/latest/download/latest.json
+```
+The exe asset must be named `localtoprod-windows-x64.exe`. Forks must generate
+their own key (`sign_release.py keygen`) and put its public key in `agent/src/update.rs`.
 
 ### Run the relay locally
 ```bash
