@@ -1,6 +1,6 @@
 [package]
 name = "localtoprod-agent"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license-file = "../LICENSE"
 repository = "https://github.com/agkomyint/localtoprod"
@@ -32,6 +32,7 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "defa
 qrcode = { version = "0.14", default-features = false }
 open = "5"
 jpeg-encoder = "0.6"
+openh264 = "0.9.10"
 
 [profile.release]
 opt-level = "z"

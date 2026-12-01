@@ -505,9 +505,25 @@ document.querySelectorAll(".tabs button").forEach((b) =>
 );
 
 // ---------- remote screen ----------
-// A second data channel ("screen") on the same peer connection. The agent
-// sends only the 128px tiles that changed, as JPEG; we draw each frame and ack
-// it, and the agent keeps at most 2 frames in flight, so it adapts to the link.
+// A second data channel ("screen") on the same peer connection. Video is
+// H.264 decoded with WebCodecs (hardware where available); browsers without it
+// get JPEG tiles of only the regions that changed. We ack each drawn frame and
+// the agent keeps at most 2 in flight, so the frame rate adapts to the link.
+const H264_CODEC = "avc1.42E033"; // constrained baseline, level 5.1 (up to 4K)
+let h264Ok = null;
+async function h264Supported() {
+  if (h264Ok === null) {
+    try {
+      h264Ok = !!(
+        window.VideoDecoder &&
+        (await VideoDecoder.isConfigSupported({ codec: H264_CODEC, optimizeForLatency: true })).supported
+      );
+    } catch {
+      h264Ok = false;
+    }
+  }
+  return h264Ok;
+}
 const canvas = $("screenCanvas");
 const ctx2d = canvas.getContext("2d");
 let scr = null;
@@ -525,11 +541,15 @@ function screenOpen() {
   }
   const ch = pc.createDataChannel("screen", { ordered: true });
   ch.binaryType = "arraybuffer";
-  const s = { ch, list: [], chain: Promise.resolve(), cur: [-1, -1], frames: 0, bytes: 0, t0: performance.now() };
+  const s = {
+    ch, list: [], vparts: [], chain: Promise.resolve(), cur: [-1, -1],
+    frames: 0, bytes: 0, t0: performance.now(), codec: "jpeg", dec: null, needKey: true, decFails: 0,
+  };
   scr = s;
   screenMsg("Connecting to the screen…");
-  ch.onopen = () => {
+  ch.onopen = async () => {
     screenMsg("");
+    if (await h264Supported()) s.codec = "h264";
     sendCfg();
     canvas.focus();
   };
@@ -549,6 +569,7 @@ function screenClose() {
   const s = scr;
   scr = null;
   s?.ch.close();
+  closeDecoder(s);
   $("screenCursor").hidden = true;
 }
 
@@ -557,6 +578,10 @@ function onScreenData(s, data) {
     try {
       const m = JSON.parse(data);
       if (m.err) screenMsg(m.err);
+      if (m.codec === "jpeg") {
+        s.codec = "jpeg"; // agent couldn't encode H.264
+        closeDecoder(s);
+      }
     } catch {}
     return;
   }
@@ -572,9 +597,19 @@ function onScreenData(s, data) {
       s.list.push({ x, y, p: createImageBitmap(blob).catch(() => null) });
       o += 12 + n;
     }
+  } else if (kind === 3) {
+    s.vparts.push(new Uint8Array(data, 5));
   } else if (kind === 2) {
     const W = v.getUint16(5, true), H = v.getUint16(7, true);
     const cx = v.getInt16(9, true), cy = v.getInt16(11, true);
+    const vkind = data.byteLength > 13 ? v.getUint8(13) : 0; // 1 = H.264 delta, 2 = H.264 key
+    if (vkind) return onVideoFrame(s, frame, W, H, cx, cy, vkind === 2);
+    if (!s.list.length && s.vparts.length === 0 && s.codec === "h264") {
+      // Cursor-only update while streaming video.
+      s.cur = [cx, cy];
+      placeCursor();
+      return frameDone(s, frame, W, H);
+    }
     const items = s.list;
     s.list = [];
     // Decode in parallel, draw strictly in frame order.
@@ -591,18 +626,87 @@ function onScreenData(s, data) {
       });
       s.cur = [cx, cy];
       placeCursor();
-      if (s.ch.readyState === "open") s.ch.send(JSON.stringify({ t: "ack", f: frame }));
-      s.frames++;
-      const dt = performance.now() - s.t0;
-      if (dt > 1000) {
-        $("screenInfo").textContent =
-          `${W}×${H} · ${Math.round((s.frames * 1000) / dt)} fps · ${((s.bytes * 8) / dt / 1000).toFixed(1)} Mbit/s` +
-          (viewOnly() ? " · view only" : " · you have control");
-        s.frames = 0;
-        s.bytes = 0;
-        s.t0 = performance.now();
-      }
+      frameDone(s, frame, W, H);
     });
+  }
+}
+
+// Ack + stats once a frame is on screen.
+function frameDone(s, frame, W, H) {
+  if (s.ch.readyState === "open") s.ch.send(JSON.stringify({ t: "ack", f: frame }));
+  s.frames++;
+  const dt = performance.now() - s.t0;
+  if (dt > 1000) {
+    $("screenInfo").textContent =
+      `${W}×${H} · ${s.codec === "h264" ? "H.264" : "JPEG"} · ${Math.round((s.frames * 1000) / dt)} fps · ` +
+      `${((s.bytes * 8) / dt / 1000).toFixed(1)} Mbit/s` + (viewOnly() ? " · view only" : " · you have control");
+    s.frames = 0;
+    s.bytes = 0;
+    s.t0 = performance.now();
+  }
+}
+
+function closeDecoder(s) {
+  if (s?.dec && s.dec.state !== "closed") s.dec.close();
+  if (s) s.dec = null;
+}
+
+function onVideoFrame(s, frame, W, H, cx, cy, key) {
+  const parts = s.vparts;
+  s.vparts = [];
+  s.cur = [cx, cy];
+  if (s.codec !== "h264") return frameDone(s, frame, W, H);
+  if (!s.dec) {
+    const dims = { W, H };
+    s.dec = new VideoDecoder({
+      output: (f) => {
+        const f2 = Number(f.timestamp);
+        if (scr === s) ctx2d.drawImage(f, 0, 0);
+        f.close();
+        if (scr !== s) return;
+        placeCursor();
+        frameDone(s, f2, dims.W, dims.H);
+      },
+      error: (e) => {
+        console.warn("H.264 decode error", e);
+        s.dec = null;
+        s.needKey = true;
+        if (++s.decFails >= 3) {
+          s.codec = "jpeg"; // give up on video, use tiles
+          screenMsg("");
+        }
+        sendCfg();
+      },
+    });
+    s.dec.configure({ codec: H264_CODEC, optimizeForLatency: true });
+    s.dims = dims;
+  }
+  s.dims.W = W;
+  s.dims.H = H;
+  if (canvas.width !== W || canvas.height !== H) {
+    canvas.width = W;
+    canvas.height = H;
+  }
+  if (s.needKey && !key) {
+    // Can't decode a delta frame without its keyframe: skip it and ask for one.
+    raw({ t: "key" });
+    return frameDone(s, frame, W, H);
+  }
+  s.needKey = false;
+  const data = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    data.set(p, o);
+    o += p.length;
+  }
+  try {
+    s.dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: frame, data }));
+  } catch (e) {
+    console.warn("H.264 decode failed", e);
+    closeDecoder(s);
+    s.needKey = true;
+    raw({ t: "key" });
+    frameDone(s, frame, W, H);
   }
 }
 
@@ -622,8 +726,8 @@ function raw(o) {
 }
 const control = (o) => !viewOnly() && raw(o);
 function sendCfg() {
-  raw({ t: "cfg", q: Number($("screenQuality").value), fps: 20 });
-  raw({ t: "key" });
+  const h264 = scr?.codec === "h264";
+  raw({ t: "cfg", q: Number($("screenQuality").value), fps: h264 ? 30 : 20, codec: h264 ? "h264" : "jpeg" });
 }
 $("screenQuality").onchange = sendCfg;
 $("viewOnly").onchange = () => {

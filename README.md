@@ -14,7 +14,8 @@ bytes it can't read.
   Ctrl+C, resize, and reattach after a page reload.
 - **Files**: browse, upload and download, with parallel chunked transfers.
 - **Screen**: live view of the remote desktop with mouse and keyboard control
-  (Windows). Only changed regions are sent, and the stream adapts to the link.
+  (Windows). H.264 video decoded by the browser (WebCodecs), with JPEG tiles as
+  a fallback. The stream adapts to the link.
 - **Direct peer-to-peer**: WebRTC data channels, with automatic fallback to the
   relay when a direct link isn't possible.
 - **End-to-end encrypted**: AES-256-GCM with keys derived from a pairing secret
@@ -78,7 +79,7 @@ systemd, timeouts).
 
 ## Roadmap
 
-- H.264 video for the screen (smoother, less bandwidth)
+- ~~H.264 video for the screen~~ (done in v0.2.0)
 - Windows service mode (lock screen, UAC prompts)
 - Multi-monitor and clipboard sync
 - One browser, many computers (keyring + sidebar)

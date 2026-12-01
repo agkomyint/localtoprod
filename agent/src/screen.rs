@@ -31,7 +31,12 @@ struct Ctl {
     keyframe: AtomicBool,
     quality: AtomicU8,
     fps: AtomicU8,
+    /// CODEC_JPEG (tiles) or CODEC_H264 (browser decodes with WebCodecs).
+    codec: AtomicU8,
 }
+
+const CODEC_JPEG: u8 = 0;
+const CODEC_H264: u8 = 1;
 
 pub async fn serve(dc: Arc<dyn DataChannel>) {
     let ctl = Arc::new(Ctl {
@@ -40,6 +45,7 @@ pub async fn serve(dc: Arc<dyn DataChannel>) {
         keyframe: AtomicBool::new(true),
         quality: AtomicU8::new(70),
         fps: AtomicU8::new(20),
+        codec: AtomicU8::new(CODEC_JPEG),
     });
     let mut input = Input::default();
     let mut capture: Option<std::thread::JoinHandle<()>> = None;
@@ -92,8 +98,12 @@ fn on_text(m: &Value, ctl: &Ctl, input: &mut Input) {
                 ctl.quality.store(q.clamp(10, 95) as u8, Ordering::SeqCst);
             }
             if let Some(r) = m["fps"].as_u64() {
-                ctl.fps.store(r.clamp(1, 30) as u8, Ordering::SeqCst);
+                ctl.fps.store(r.clamp(1, 60) as u8, Ordering::SeqCst);
             }
+            if let Some(c) = m["codec"].as_str() {
+                ctl.codec.store(if c == "h264" { CODEC_H264 } else { CODEC_JPEG }, Ordering::SeqCst);
+            }
+            ctl.keyframe.store(true, Ordering::SeqCst);
         }
         "m" => input.mouse_move(f("x"), f("y")),
         "b" => input.button(m["b"].as_u64().unwrap_or(0) as u8, m["d"].as_bool().unwrap_or(false), f("x"), f("y")),
@@ -119,6 +129,7 @@ fn capture_loop(dc: Arc<dyn DataChannel>, ctl: Arc<Ctl>, rt: tokio::runtime::Han
     let mut frame: u32 = 0;
     let mut last = Instant::now() - Duration::from_secs(1);
     let mut waiting_since = Instant::now();
+    let mut h264: Option<H264> = None;
 
     while ctl.alive.load(Ordering::SeqCst) {
         // Flow control: wait for the browser to draw what we sent.
@@ -146,39 +157,78 @@ fn capture_loop(dc: Arc<dyn DataChannel>, ctl: Arc<Ctl>, rt: tokio::runtime::Han
             }
         };
         let px = grab.pixels();
-        let full = ctl.keyframe.swap(false, Ordering::SeqCst) || prev.len() != px.len();
-        let dirty = dirty_tiles(px, if full { None } else { Some(&prev) }, w, h);
+        let force = ctl.keyframe.swap(false, Ordering::SeqCst) || prev.len() != px.len();
         let cursor = win::cursor_pos(grab.origin());
-        if dirty.is_empty() && cursor == prev_cursor {
-            continue;
-        }
-        prev.clear();
-        prev.extend_from_slice(px);
-        prev_cursor = cursor;
-
         let q = ctl.quality.load(Ordering::SeqCst);
-        let tiles = encode_tiles(&prev, w, &dirty, q);
-        frame = frame.wrapping_add(1);
+        let use_h264 = ctl.codec.load(Ordering::SeqCst) == CODEC_H264 && h264.as_ref().map_or(true, |e| e.ok);
+
         let mut msgs = vec![];
-        let mut cur = start(1, frame);
-        for (r, jpg) in &tiles {
-            if cur.len() + 12 + jpg.len() > MSG_MAX && cur.len() > 5 {
-                msgs.push(std::mem::replace(&mut cur, start(1, frame)));
+        let next = frame.wrapping_add(1);
+        // Frame-end flag: 0 = JPEG tiles, 1 = H.264 delta, 2 = H.264 keyframe.
+        let mut kind = 0u8;
+        if use_h264 {
+            let changed = force || px != &prev[..];
+            if !changed && cursor == prev_cursor {
+                continue;
             }
-            for v in [r.x, r.y, r.w, r.h] {
-                cur.extend_from_slice(&(v as u16).to_le_bytes());
+            if changed {
+                let enc = h264.get_or_insert_with(|| H264::new(q));
+                if enc.quality != q {
+                    *enc = H264::new(q);
+                }
+                match enc.encode(px, w, h, force) {
+                    Some((data, key)) => {
+                        kind = if key { 2 } else { 1 };
+                        for part in data.chunks(MSG_MAX - 5) {
+                            let mut m = start(3, next);
+                            m.extend_from_slice(part);
+                            msgs.push(m);
+                        }
+                    }
+                    None if !enc.ok => {
+                        // Encoder unusable: tell the browser and fall back to tiles.
+                        let _ = rt.block_on(dc.send_text(r#"{"codec":"jpeg"}"#));
+                        ctl.codec.store(CODEC_JPEG, Ordering::SeqCst);
+                        ctl.keyframe.store(true, Ordering::SeqCst);
+                        continue;
+                    }
+                    None => {} // encoder skipped this frame; still send the cursor
+                }
+                prev.clear();
+                prev.extend_from_slice(px);
             }
-            cur.extend_from_slice(&(jpg.len() as u32).to_le_bytes());
-            cur.extend_from_slice(jpg);
+        } else {
+            h264 = None;
+            let dirty = dirty_tiles(px, if force { None } else { Some(&prev) }, w, h);
+            if dirty.is_empty() && cursor == prev_cursor {
+                continue;
+            }
+            prev.clear();
+            prev.extend_from_slice(px);
+            let tiles = encode_tiles(&prev, w, &dirty, q);
+            let mut cur = start(1, next);
+            for (r, jpg) in &tiles {
+                if cur.len() + 12 + jpg.len() > MSG_MAX && cur.len() > 5 {
+                    msgs.push(std::mem::replace(&mut cur, start(1, next)));
+                }
+                for v in [r.x, r.y, r.w, r.h] {
+                    cur.extend_from_slice(&(v as u16).to_le_bytes());
+                }
+                cur.extend_from_slice(&(jpg.len() as u32).to_le_bytes());
+                cur.extend_from_slice(jpg);
+            }
+            if cur.len() > 5 {
+                msgs.push(cur);
+            }
         }
-        if cur.len() > 5 {
-            msgs.push(cur);
-        }
+        prev_cursor = cursor;
+        frame = next;
         let mut end = start(2, frame);
         end.extend_from_slice(&(w as u16).to_le_bytes());
         end.extend_from_slice(&(h as u16).to_le_bytes());
         end.extend_from_slice(&cursor.0.to_le_bytes());
         end.extend_from_slice(&cursor.1.to_le_bytes());
+        end.push(kind);
         msgs.push(end);
 
         let ok = rt.block_on(async {
@@ -193,6 +243,82 @@ fn capture_loop(dc: Arc<dyn DataChannel>, ctl: Arc<Ctl>, rt: tokio::runtime::Han
             break;
         }
         waiting_since = Instant::now();
+    }
+}
+
+/// Software H.264 (OpenH264, screen-content mode). Annex-B output, constrained
+/// baseline, no B-frames, so every input frame decodes immediately.
+struct H264 {
+    enc: Option<openh264::encoder::Encoder>,
+    yuv: Option<openh264::formats::YUVBuffer>,
+    crop: Vec<u8>,
+    quality: u8,
+    ok: bool,
+}
+
+impl H264 {
+    fn new(quality: u8) -> Self {
+        use openh264::encoder::*;
+        // Quality 40/70/90 -> roughly 2 / 6 / 10 Mbit/s at 1080p.
+        let bps = (quality as u32).pow(2) * 1_200;
+        let cfg = EncoderConfig::new()
+            .usage_type(UsageType::ScreenContentRealTime)
+            .rate_control_mode(RateControlMode::Bitrate)
+            .bitrate(BitRate::from_bps(bps))
+            .max_frame_rate(FrameRate::from_hz(30.0))
+            .skip_frames(false)
+            .complexity(Complexity::Low)
+            .num_threads(std::thread::available_parallelism().map(|n| n.get() as u16).unwrap_or(4).min(4))
+            .intra_frame_period(IntraFramePeriod::from_num_frames(0));
+        let enc = Encoder::with_api_config(openh264::OpenH264API::from_source(), cfg)
+            .map_err(|e| log!("H.264 encoder unavailable: {e}"))
+            .ok();
+        let ok = enc.is_some();
+        Self { enc, yuv: None, crop: vec![], quality, ok }
+    }
+
+    /// Returns (annex-b bytes, is_keyframe), or None if nothing was produced.
+    fn encode(&mut self, px: &[u8], w: usize, h: usize, key: bool) -> Option<(Vec<u8>, bool)> {
+        use openh264::encoder::FrameType;
+        use openh264::formats::{BgraSliceU8, YUVBuffer};
+        let enc = self.enc.as_mut()?;
+        // 4:2:0 needs even dimensions; drop the odd last column/row if any.
+        let (ew, eh) = (w & !1, h & !1);
+        if ew < 16 || eh < 16 {
+            return None;
+        }
+        let src: &[u8] = if ew == w && eh == h {
+            px
+        } else {
+            self.crop.clear();
+            for y in 0..eh {
+                self.crop.extend_from_slice(&px[y * w * 4..y * w * 4 + ew * 4]);
+            }
+            &self.crop
+        };
+        let bgra = BgraSliceU8::new(src, (ew, eh));
+        match &mut self.yuv {
+            Some(y) if openh264::formats::YUVSource::dimensions(y) == (ew, eh) => y.read_bgra8(bgra),
+            slot => *slot = Some(YUVBuffer::from_bgra8_source(bgra)),
+        }
+        if key {
+            enc.force_intra_frame();
+        }
+        match enc.encode(self.yuv.as_ref()?) {
+            Ok(bs) => {
+                let t = bs.frame_type();
+                let data = bs.to_vec();
+                if data.is_empty() || matches!(t, FrameType::Skip | FrameType::Invalid) {
+                    return None;
+                }
+                Some((data, matches!(t, FrameType::IDR | FrameType::I)))
+            }
+            Err(e) => {
+                log!("H.264 encode failed: {e}");
+                self.ok = false;
+                None
+            }
+        }
     }
 }
 
